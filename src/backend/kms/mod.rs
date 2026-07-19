@@ -23,7 +23,7 @@ use smithay::{
         egl::{EGLContext, EGLDevice, EGLDisplay},
         input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{glow::GlowRenderer, multigpu::GpuManager},
+        renderer::{Renderer, glow::GlowRenderer, multigpu::GpuManager},
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, primary_gpu},
     },
@@ -486,7 +486,11 @@ impl State {
 
         if let Some(node) = *primary_node {
             info!("Using {} as primary gpu for rendering.", node);
-            kms.software_renderer.take();
+            if let Some(mut renderer) = kms.software_renderer.take()
+                && let Err(err) = renderer.cleanup_texture_cache()
+            {
+                debug!(?err, "Failed to drain software renderer before removal");
+            }
 
             // setup minimal feedback. We will update it in `update_default_feedback`
             let primary_formats = kms
