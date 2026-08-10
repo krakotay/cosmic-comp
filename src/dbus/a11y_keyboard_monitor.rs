@@ -159,7 +159,6 @@ impl A11yKeyboardMonitorState {
     }
 
     pub fn key_event(&self, modifiers: &ModifiersState, keysym: &KeysymHandle, state: KeyState) {
-        let has_key_grab = self.has_key_grab(modifiers, keysym.modified_sym());
         let clients = self.clients.lock().unwrap();
         let has_key_grab =
             clients.has_key_grab(&self.active_virtual_mods, modifiers, keysym.modified_sym());
