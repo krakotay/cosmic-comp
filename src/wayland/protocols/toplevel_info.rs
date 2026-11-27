@@ -23,6 +23,7 @@ use smithay::{
 };
 
 use crate::utils::prelude::{Global, OutputExt, RectGlobalExt};
+use crate::wayland::handlers::image_copy_capture::stop_all_capture_sessions;
 
 use super::workspace::{WorkspaceHandle, WorkspaceHandler, WorkspaceState};
 
@@ -33,6 +34,8 @@ use cosmic_protocols::toplevel_info::v1::server::{
 use tracing::error;
 
 pub trait Window: IsAlive + Clone + PartialEq + Send {
+    type Weak: Clone + Send + 'static;
+
     fn title(&self) -> String;
     fn app_id(&self) -> String;
     fn is_activated(&self) -> bool;
@@ -43,6 +46,8 @@ pub trait Window: IsAlive + Clone + PartialEq + Send {
     fn is_resizing(&self) -> bool;
     fn global_geometry(&self) -> Option<Rectangle<i32, Global>>;
     fn user_data(&self) -> &UserDataMap;
+    fn downgrade(&self) -> Self::Weak;
+    fn upgrade(weak: &Self::Weak) -> Option<Self>;
 }
 
 #[derive(Debug)]
@@ -92,6 +97,31 @@ impl ToplevelStateInner {
     pub fn in_workspace(&self, handle: &WorkspaceHandle) -> bool {
         self.workspaces.contains(handle)
     }
+
+    fn close<W: Window + 'static>(
+        &mut self,
+        infos: &[ZcosmicToplevelInfoV1],
+        foreign_toplevel_list: &mut ForeignToplevelListState,
+    ) {
+        for (_, handle) in &self.instances {
+            // Unmapping ends this handle's lifetime even if the window is mapped again.
+            if let Some(data) = handle.data::<ToplevelHandleState<W>>() {
+                data.lock().unwrap().window = None;
+            }
+            // Send the legacy close event only to clients still receiving updates.
+            if handle.version() < zcosmic_toplevel_info_v1::REQ_GET_COSMIC_TOPLEVEL_SINCE
+                && infos
+                    .iter()
+                    .any(|info| info.id().same_client_as(&handle.id()))
+            {
+                handle.closed();
+            }
+        }
+        if let Some(handle) = self.foreign_handle.take() {
+            foreign_toplevel_list.remove_toplevel(&handle);
+        }
+        *self = Self::default();
+    }
 }
 
 pub struct ToplevelHandleStateInner<W: Window> {
@@ -102,7 +132,8 @@ pub struct ToplevelHandleStateInner<W: Window> {
     title: String,
     app_id: String,
     states: Option<Vec<States>>,
-    pub(super) window: Option<W>,
+    // Clients can retain the handle after the window closes.
+    window: Option<W::Weak>,
 }
 pub type ToplevelHandleState<W> = Mutex<ToplevelHandleStateInner<W>>;
 
@@ -116,7 +147,7 @@ impl<W: Window> ToplevelHandleStateInner<W> {
             title: String::new(),
             app_id: String::new(),
             states: None,
-            window: Some(window.clone()),
+            window: Some(window.downgrade()),
         })
     }
 
@@ -360,24 +391,13 @@ where
 
     pub fn remove_toplevel(&mut self, toplevel: &W) {
         if let Some(state) = toplevel.user_data().get::<ToplevelState>() {
-            let mut state_inner = state.lock().unwrap();
-            for (_info, handle) in &state_inner.instances {
-                // don't send events to stopped instances
-                if handle.version() < zcosmic_toplevel_info_v1::REQ_GET_COSMIC_TOPLEVEL_SINCE
-                    && self
-                        .instances
-                        .iter()
-                        .any(|i| i.id().same_client_as(&handle.id()))
-                {
-                    handle.closed();
-                }
-            }
-            if let Some(handle) = state_inner.foreign_handle.take() {
-                self.foreign_toplevel_list.remove_toplevel(&handle);
-            }
-            *state_inner = Default::default();
+            state
+                .lock()
+                .unwrap()
+                .close::<W>(&self.instances, &mut self.foreign_toplevel_list);
             self.dirty = true;
         }
+        stop_all_capture_sessions(toplevel.user_data());
         self.toplevels.retain(|w| w != toplevel);
     }
 
@@ -407,23 +427,8 @@ where
                 }
                 true
             } else {
-                for (_info, handle) in &state.instances {
-                    // don't send events to stopped instances
-                    if handle.version() < zcosmic_toplevel_info_v1::REQ_GET_COSMIC_TOPLEVEL_SINCE
-                        && self
-                            .instances
-                            .iter()
-                            .any(|i| i.id().same_client_as(&handle.id()))
-                    {
-                        handle.closed();
-                    }
-                }
-                // Remove the foreign handle too, so new subscribers cannot
-                // discover a toplevel whose window has already been destroyed.
-                if let Some(handle) = state.foreign_handle.take() {
-                    self.foreign_toplevel_list.remove_toplevel(&handle);
-                }
-                *state = Default::default();
+                state.close::<W>(&self.instances, &mut self.foreign_toplevel_list);
+                stop_all_capture_sessions(window.user_data());
                 dirty = true;
                 false
             }
@@ -673,10 +678,11 @@ where
     changed
 }
 
-pub fn window_from_handle<W: Window + 'static>(handle: ZcosmicToplevelHandleV1) -> Option<W> {
+pub fn window_from_handle<W: Window + 'static>(handle: &ZcosmicToplevelHandleV1) -> Option<W> {
     handle
         .data::<ToplevelHandleState<W>>()
-        .and_then(|state| state.lock().unwrap().window.clone())
+        .and_then(|state| state.lock().unwrap().window.as_ref().and_then(W::upgrade))
+        .filter(|window| window.alive())
 }
 
 pub fn window_from_ext<W: Window + 'static, D>(

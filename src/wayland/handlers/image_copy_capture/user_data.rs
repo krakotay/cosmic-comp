@@ -9,6 +9,7 @@ use smithay::{
         gles::{GlesRenderbuffer, GlesTexture},
     },
     output::Output,
+    utils::user_data::UserDataMap,
     wayland::image_copy_capture::{
         CursorSession, CursorSessionRef, Frame, FrameRef, Session, SessionRef,
     },
@@ -39,6 +40,14 @@ impl SessionUserData {
 pub struct ImageCopySessions {
     sessions: Vec<Session>,
     cursor_sessions: Vec<CursorSession>,
+}
+
+pub(crate) fn stop_all_capture_sessions(user_data: &UserDataMap) {
+    if let Some(data) = user_data.get::<ImageCopySessionsData>() {
+        let mut data = data.borrow_mut();
+        data.sessions.clear();
+        data.cursor_sessions.clear();
+    }
 }
 
 pub trait SessionHolder {

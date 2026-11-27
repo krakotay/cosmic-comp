@@ -13,7 +13,7 @@ use smithay::{
 
 pub use cosmic_protocols::toplevel_management::v1::server::zcosmic_toplevel_manager_v1::ZcosmicToplelevelManagementCapabilitiesV1 as ManagementCapabilities;
 use cosmic_protocols::toplevel_management::v1::server::zcosmic_toplevel_manager_v1::{
-    self, ZcosmicToplevelManagerV1,
+    Request, ZcosmicToplevelManagerV1,
 };
 
 use super::{
@@ -179,62 +179,53 @@ where
         state: &mut D,
         _client: &Client,
         _obj: &ZcosmicToplevelManagerV1,
-        request: zcosmic_toplevel_manager_v1::Request,
+        request: Request,
         _data: &(),
         dh: &DisplayHandle,
         _data_init: &mut DataInit<'_, D>,
     ) {
+        let handle = match &request {
+            Request::Activate { toplevel, .. }
+            | Request::Close { toplevel }
+            | Request::SetFullscreen { toplevel, .. }
+            | Request::UnsetFullscreen { toplevel }
+            | Request::SetMaximized { toplevel }
+            | Request::UnsetMaximized { toplevel }
+            | Request::SetMinimized { toplevel }
+            | Request::UnsetMinimized { toplevel }
+            | Request::SetSticky { toplevel }
+            | Request::UnsetSticky { toplevel }
+            | Request::SetRectangle { toplevel, .. }
+            | Request::MoveToExtWorkspace { toplevel, .. } => toplevel,
+            _ => return,
+        };
+        let Some(window) = window_from_handle::<<D as ToplevelInfoHandler>::Window>(handle) else {
+            return;
+        };
+
         match request {
-            zcosmic_toplevel_manager_v1::Request::Activate { toplevel, seat } => {
-                let window = window_from_handle(toplevel).unwrap();
-                state.activate(dh, &window, Seat::from_resource(&seat));
+            Request::Activate { seat, .. } => {
+                state.activate(dh, &window, Seat::from_resource(&seat))
             }
-            zcosmic_toplevel_manager_v1::Request::Close { toplevel } => {
-                let window = window_from_handle(toplevel).unwrap();
-                state.close(dh, &window);
-            }
-            zcosmic_toplevel_manager_v1::Request::SetFullscreen { toplevel, output } => {
-                let window = window_from_handle(toplevel).unwrap();
+            Request::Close { .. } => state.close(dh, &window),
+            Request::SetFullscreen { output, .. } => {
                 state.fullscreen(dh, &window, output.as_ref().and_then(Output::from_resource))
             }
-            zcosmic_toplevel_manager_v1::Request::UnsetFullscreen { toplevel } => {
-                let window = window_from_handle(toplevel).unwrap();
-                state.unfullscreen(dh, &window);
-            }
-            zcosmic_toplevel_manager_v1::Request::SetMaximized { toplevel } => {
-                let window = window_from_handle(toplevel).unwrap();
-                state.maximize(dh, &window);
-            }
-            zcosmic_toplevel_manager_v1::Request::UnsetMaximized { toplevel } => {
-                let window = window_from_handle(toplevel).unwrap();
-                state.unmaximize(dh, &window);
-            }
-            zcosmic_toplevel_manager_v1::Request::SetMinimized { toplevel } => {
-                let window = window_from_handle(toplevel).unwrap();
-                state.minimize(dh, &window);
-            }
-            zcosmic_toplevel_manager_v1::Request::UnsetMinimized { toplevel } => {
-                let window = window_from_handle(toplevel).unwrap();
-                state.unminimize(dh, &window);
-            }
-            zcosmic_toplevel_manager_v1::Request::SetSticky { toplevel } => {
-                let window = window_from_handle(toplevel).unwrap();
-                state.set_sticky(dh, &window);
-            }
-            zcosmic_toplevel_manager_v1::Request::UnsetSticky { toplevel } => {
-                let window = window_from_handle(toplevel).unwrap();
-                state.unset_sticky(dh, &window);
-            }
-            zcosmic_toplevel_manager_v1::Request::SetRectangle {
-                toplevel,
+            Request::UnsetFullscreen { .. } => state.unfullscreen(dh, &window),
+            Request::SetMaximized { .. } => state.maximize(dh, &window),
+            Request::UnsetMaximized { .. } => state.unmaximize(dh, &window),
+            Request::SetMinimized { .. } => state.minimize(dh, &window),
+            Request::UnsetMinimized { .. } => state.unminimize(dh, &window),
+            Request::SetSticky { .. } => state.set_sticky(dh, &window),
+            Request::UnsetSticky { .. } => state.unset_sticky(dh, &window),
+            Request::SetRectangle {
                 surface,
                 x,
                 y,
                 width,
                 height,
+                ..
             } => {
-                let window =
-                    window_from_handle::<<D as ToplevelInfoHandler>::Window>(toplevel).unwrap();
                 if let Some(toplevel_state) = window.user_data().get::<ToplevelState>() {
                     let mut toplevel_state = toplevel_state.lock().unwrap();
                     toplevel_state
@@ -248,13 +239,9 @@ where
                     }
                 }
             }
-            zcosmic_toplevel_manager_v1::Request::MoveToWorkspace { .. } => {}
-            zcosmic_toplevel_manager_v1::Request::MoveToExtWorkspace {
-                toplevel,
-                workspace,
-                output,
+            Request::MoveToExtWorkspace {
+                workspace, output, ..
             } => {
-                let window = window_from_handle(toplevel).unwrap();
                 if let Some(workspace_handle) =
                     state.workspace_state().get_ext_workspace_handle(&workspace)
                     && let Some(output) = Output::from_resource(&output)
@@ -262,7 +249,7 @@ where
                     state.move_to_workspace(dh, &window, workspace_handle, output);
                 }
             }
-            _ => unreachable!(),
+            _ => {}
         }
     }
 

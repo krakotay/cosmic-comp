@@ -46,6 +46,7 @@ mod user_data;
 pub use self::render::*;
 use self::user_data::*;
 pub use self::user_data::{FrameHolder, ImageCopySessions, SessionData, SessionHolder};
+pub(crate) use user_data::stop_all_capture_sessions;
 
 fn default_cursor_size() -> Size<i32, BufferCoords> {
     Size::new(64, 64)
